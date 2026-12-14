@@ -62,6 +62,15 @@ public class MainActivity extends FlutterActivity {
 
   public void onRequestPermissionsResult(int request, String[] perms, int[] results) {
     super.onRequestPermissionsResult(request, perms, results);
+    if (request == 94) {
+      for (int r : results)
+        if (r == 0) {
+          recent();
+          return;
+        }
+      browse();
+      return;
+    }
     if (request == 92) {
       if (results.length > 0 && results[0] == 0) scan();
       else event("error", "Camera permission denied. Use manual IP instead.");
@@ -130,14 +139,22 @@ public class MainActivity extends FlutterActivity {
                 if (s != null && s.ready) s.write(2, arg);
                 break;
               case "pick":
-                if (s != null && s.ready) {
-                  picker = s;
-                  startActivityForResult(
-                      new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                          .addCategory(Intent.CATEGORY_OPENABLE)
-                          .setType("*/*")
-                          .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true),
-                      55);
+                select(arg);
+                break;
+              case "remove":
+                staged.remove(new ArrayList<>(staged.keySet()).get(Integer.parseInt(arg)));
+                refresh();
+                break;
+              case "clear":
+                staged.clear();
+                refresh();
+                break;
+              case "sendSelected":
+                if (s != null && s.ready && !staged.isEmpty()) {
+                  s.queue.addAll(staged.keySet());
+                  staged.clear();
+                  refresh();
+                  s.work(s::offer);
                 }
                 break;
               case "accept":
@@ -155,7 +172,138 @@ public class MainActivity extends FlutterActivity {
         });
   }
 
-  Session picker;
+  final LinkedHashMap<Uri, String> staged = new LinkedHashMap<>();
+  String category;
+
+  void refresh() {
+    event("selection", new ArrayList<>(staged.values()));
+  }
+
+  void browse() {
+    try {
+      String mime = "*/*";
+      switch (category) {
+        case "Photos":
+          mime = "image/*";
+          break;
+        case "Videos":
+          mime = "video/*";
+          break;
+        case "Audio":
+          mime = "audio/*";
+          break;
+        case "PDF":
+          mime = "application/pdf";
+          break;
+      }
+      Intent i =
+          new Intent(Intent.ACTION_OPEN_DOCUMENT)
+              .addCategory(Intent.CATEGORY_OPENABLE)
+              .setType(mime)
+              .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+      if ("Documents".equals(category))
+        i.putExtra(
+            Intent.EXTRA_MIME_TYPES,
+            new String[] {
+              "application/pdf",
+              "text/*",
+              "application/msword",
+              "application/vnd.ms-excel",
+              "application/vnd.ms-powerpoint",
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+              "application/rtf",
+              "application/vnd.oasis.opendocument.text"
+            });
+      startActivityForResult(i, 55);
+    } catch (Exception e) {
+      event("error", "Enable Android Files to browse documents.");
+    }
+  }
+
+  void select(String kind) {
+    category = kind;
+    String permission;
+    switch (kind) {
+      case "Photos":
+        permission = "android.permission.READ_MEDIA_IMAGES";
+        break;
+      case "Videos":
+        permission = "android.permission.READ_MEDIA_VIDEO";
+        break;
+      case "Audio":
+        permission = "android.permission.READ_MEDIA_AUDIO";
+        break;
+      default:
+        browse();
+        return;
+    }
+    if (Build.VERSION.SDK_INT < 33) permission = "android.permission.READ_EXTERNAL_STORAGE";
+    if (checkSelfPermission(permission) == 0) {
+      recent();
+      return;
+    }
+    if (Build.VERSION.SDK_INT >= 34 && !kind.equals("Audio"))
+      requestPermissions(
+          new String[] {permission, "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"}, 94);
+    else requestPermissions(new String[] {permission}, 94);
+  }
+
+  void recent() {
+    final String kind = category;
+    if (kind == null) return;
+    Uri root =
+        kind.equals("Audio")
+            ? MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            : kind.equals("Photos")
+                ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                : MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+    new Thread(
+            () -> {
+              ArrayList<String> names = new ArrayList<>();
+              ArrayList<Uri> uris = new ArrayList<>();
+              try (Cursor c =
+                  getContentResolver()
+                      .query(
+                          root,
+                          new String[] {"_id", "_display_name"},
+                          null,
+                          null,
+                          "date_added DESC")) {
+                while (c != null && names.size() < 120 && c.moveToNext()) {
+                  names.add(c.isNull(1) ? kind : c.getString(1));
+                  uris.add(ContentUris.withAppendedId(root, c.getLong(0)));
+                }
+              } catch (Exception e) {
+                names.clear();
+              }
+              runOnUiThread(
+                  () -> {
+                    if (isFinishing() || isDestroyed() || !kind.equals(category)) return;
+                    if (names.isEmpty()) {
+                      browse();
+                      return;
+                    }
+                    boolean[] checked = new boolean[names.size()];
+                    new AlertDialog.Builder(this)
+                        .setTitle("Recent " + kind)
+                        .setMultiChoiceItems(
+                            names.toArray(new String[0]), checked, (d, n, v) -> checked[n] = v)
+                        .setPositiveButton(
+                            "Add",
+                            (d, n) -> {
+                              for (int j = 0; j < checked.length; j++)
+                                if (checked[j]) staged.put(uris.get(j), names.get(j));
+                              refresh();
+                            })
+                        .setNeutralButton("Browse all", (d, n) -> browse())
+                        .setNegativeButton("Cancel", null)
+                        .show();
+                  });
+            })
+        .start();
+  }
 
   protected void onActivityResult(int req, int res, Intent data) {
     super.onActivityResult(req, res, data);
@@ -163,14 +311,33 @@ public class MainActivity extends FlutterActivity {
       event("scanned", data.getStringExtra("ip"));
       return;
     }
-    if (req != 55 || res != RESULT_OK || data == null || picker == null || picker != current)
-      return;
-    Session s = picker;
-    picker = null;
+    if (req != 55 || res != RESULT_OK || data == null) return;
+    ArrayList<Uri> chosen = new ArrayList<>();
     ClipData clip = data.getClipData();
-    if (clip == null) s.queue.add(data.getData());
-    else for (int i = 0; i < clip.getItemCount(); i++) s.queue.add(clip.getItemAt(i).getUri());
-    s.work(s::offer);
+    if (clip == null) chosen.add(data.getData());
+    else for (int i = 0; i < clip.getItemCount(); i++) chosen.add(clip.getItemAt(i).getUri());
+    new Thread(
+            () -> {
+              LinkedHashMap<Uri, String> items = new LinkedHashMap<>();
+              for (Uri u : chosen) {
+                if (u == null || !"content".equals(u.getScheme())) continue;
+                try (Cursor c =
+                    getContentResolver()
+                        .query(u, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                  items.put(
+                      u, c != null && c.moveToFirst() && !c.isNull(0) ? c.getString(0) : "File");
+                } catch (Exception ignored) {
+                }
+              }
+              runOnUiThread(
+                  () -> {
+                    if (isDestroyed()) return;
+                    staged.putAll(items);
+                    refresh();
+                    if (items.isEmpty()) event("error", "Could not open selection. Try All files.");
+                  });
+            })
+        .start();
   }
 
   interface Task {

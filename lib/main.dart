@@ -78,6 +78,8 @@ class PageState extends State<Home> {
                 if (mounted && page == 'wifi') start(a);
               });
             }
+          case 'selection':
+            selected = List<String>.from(a);
           case 'devices':
             devices = a;
             page = 'bt';
@@ -227,72 +229,121 @@ class PageState extends State<Home> {
       onTap: action,
     ),
   );
-  Widget hero() => Container(
-    height: 205,
-    clipBehavior: Clip.antiAlias,
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(28),
-      gradient: const LinearGradient(
-        colors: [Color(0xff132d99), Color(0xff425ff0)],
-      ),
-    ),
-    child: Stack(
-      children: [
-        for (double d in [112, 168, 224, 280])
-          Positioned(
-            right: 47 - d / 2,
-            top: 90 - d / 2,
-            child: Container(
-              width: d,
-              height: d,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white24),
+  List<String> selected = [];
+  Widget categories({bool sheet = false}) => box([
+    title('Choose files', 20),
+    LayoutBuilder(
+      builder: (_, c) => Wrap(
+        spacing: 6,
+        runSpacing: 8,
+        children: [
+          for (final item in const [
+            ('Photos', Icons.photo_library_outlined, 0xff2854c9),
+            ('Videos', Icons.videocam_outlined, 0xff7542bf),
+            ('Audio', Icons.headphones_rounded, 0xffad3971),
+            ('Documents', Icons.description_outlined, 0xff00796b),
+            ('PDF', Icons.picture_as_pdf_outlined, 0xffbe4230),
+            ('All files', Icons.folder_outlined, 0xff98600a),
+          ])
+            SizedBox(
+              width: (c.maxWidth - 13) / 3,
+              child: Material(
+                color: Color(item.$3).withAlpha(18),
+                borderRadius: BorderRadius.circular(15),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(15),
+                  onTap: () {
+                    if (sheet) Navigator.pop(context);
+                    call('pick', item.$1);
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 13,
+                      horizontal: 3,
+                    ),
+                    child: Column(
+                      children: [
+                        Icon(item.$2, color: Color(item.$3), size: 27),
+                        const SizedBox(height: 5),
+                        FittedBox(
+                          child: Text(
+                            item.$1,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: ink,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
-          ),
-        const Positioned(
-          right: 19,
-          top: 62,
-          child: Icon(Icons.swap_vert_rounded, color: mint, size: 56),
-        ),
-        const Padding(
-          padding: EdgeInsets.all(22),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                '●   OFFLINE SHARING',
-                style: TextStyle(
-                  color: mint,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 12,
-                  letterSpacing: 1,
-                ),
-              ),
-              Text(
-                'Share files.\nChat nearby.',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 30,
-                  height: 1.1,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              Text(
-                'No login • No cloud',
-                style: TextStyle(color: Colors.white),
-              ),
-            ],
-          ),
-        ),
-      ],
+        ],
+      ),
     ),
+    note(
+      'Allow media access for recent items, or use All files to pick individual files.',
+    ),
+    if (selected.isNotEmpty && !sheet)
+      button('Review ${selected.length} selected', Icons.checklist, review),
+  ]);
+  void attach() => showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (_) =>
+        SafeArea(child: SingleChildScrollView(child: categories(sheet: true))),
   );
+  void review() {
+    showModalBottomSheet(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: box([
+            title('Selected files', 19),
+            for (int i = 0; i < selected.length; i++)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  selected[i],
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    call('remove', i.toString());
+                  },
+                ),
+              ),
+            if (page == 'room')
+              button('Send ${selected.length} files', Icons.send, () {
+                Navigator.pop(ctx);
+                if (page == 'room') call('sendSelected');
+              })
+            else
+              note('Connect to another phone, then review and send.'),
+            TextButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                call('clear');
+              },
+              child: const Text('Clear selection'),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
   List<Widget> content() => switch (page) {
     'home' => [
-      hero(),
+      categories(),
       title('Choose a connection', 20),
       tile('Wi-Fi or hotspot', 'Best for large files', Icons.wifi_rounded, () {
         mode = 'Wi-Fi';
@@ -500,6 +551,12 @@ class PageState extends State<Home> {
         child: SingleChildScrollView(
           child: Column(
             children: [
+              if (selected.isNotEmpty)
+                button(
+                  "Review & send (${selected.length})",
+                  Icons.send,
+                  review,
+                ),
               if (incoming != null) progress(incoming!, rx, true),
               if (outgoing != null) progress(outgoing!, tx, false),
             ],
@@ -542,7 +599,7 @@ class PageState extends State<Home> {
         children: [
           IconButton.filled(
             tooltip: 'Send files',
-            onPressed: () => call('pick'),
+            onPressed: attach,
             icon: const Icon(Icons.add),
           ),
           Expanded(
